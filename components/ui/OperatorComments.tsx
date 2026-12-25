@@ -44,19 +44,9 @@ const FIRST_ENGAGEMENT_DELAY = 500;
 const DEFAULT_TYPING_DELAY = 35;
 const SPACE_DELAY = 60;
 const PUNCTUATION_DELAY = 300;
-const VOICE_VOLUME = 0.15;
 const RADIO_SFX_VOLUME = 0.15;
 const RADIO_SFX_DURATION_MS = 200;
-const RADIO_TO_VOICE_GAP_MS = 50;
-
-type VoiceAudioState = {
-    audio: HTMLAudioElement;
-    sourceNode: MediaElementAudioSourceNode;
-    sourceIndex: number;
-    sources: string[];
-    onError: () => void;
-    onLoadedMetadata: () => void;
-};
+const RADIO_TO_TEXT_GAP_MS = 50;
 
 type SingleAudioState = {
     audio: HTMLAudioElement;
@@ -153,14 +143,6 @@ const withAlpha = (color: string, alpha: number): string => {
     return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
 };
 
-const getVoiceSources = (index: number): string[] => {
-    const fileId = String(index + 1).padStart(2, "0");
-    return [
-        `${BASE_PATH}/audio/operator/${fileId}.webm`,
-        `${BASE_PATH}/audio/operator/${fileId}.m4a`
-    ];
-};
-
 const RADIO_SFX_SOURCES = [
     `${BASE_PATH}/audio/operator/radio-open.webm`,
     `${BASE_PATH}/audio/operator/radio-open.m4a`
@@ -192,18 +174,12 @@ export default function OperatorComments({
     const hasStartedFirstCommentRef = useRef(false);
     const currentIndexRef = useRef(currentIndex);
     const isCompleteRef = useRef(isComplete);
-    const currentTypingDelayRef = useRef(DEFAULT_TYPING_DELAY);
-    const playedVoiceIndexesRef = useRef<Set<number>>(new Set());
-    const voiceDurationsMsRef = useRef<Map<number, number>>(new Map());
-    const voiceAudioStateRef = useRef<Map<number, VoiceAudioState>>(new Map());
     const radioSfxStateRef = useRef<SingleAudioState | null>(null);
     const audioCtxRef = useRef<AudioContext | null>(null);
     const radioFilterRef = useRef<{ input: AudioNode; output: AudioNode } | null>(null);
     const hasFadedOutRef = useRef(false);
 
-    const delayedVoiceStartTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const activeVoiceIndexRef = useRef<number | null>(null);
-    const primedVoiceIndexRef = useRef<number | null>(null);
+    const delayedTextStartTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const startCommentRef = useRef<(withRadioLead: boolean) => void>(() => { });
 
     // Randomly select operator (operator01 - operator04) on mount
@@ -214,37 +190,6 @@ export default function OperatorComments({
 
     const themeTintColor = themeColor;
     const operatorTintColor = useMemo(() => getOperatorTintColor(themeTintColor), [themeTintColor]);
-
-    const getTypingDelayForIndex = (index: number): number => {
-        const durationMs = voiceDurationsMsRef.current.get(index);
-        const fullText = COMMENTS[index] ?? "";
-        if (!durationMs || !Number.isFinite(durationMs) || durationMs <= 0 || !fullText) {
-            return DEFAULT_TYPING_DELAY;
-        }
-
-        let fixedPauseBudgetMs = 0;
-        let adaptiveChars = 0;
-        for (let i = 0; i < fullText.length; i++) {
-            const char = fullText[i];
-            const nextChar = fullText[i + 1];
-            if (isPausePunctuation(char, nextChar)) {
-                fixedPauseBudgetMs += PUNCTUATION_DELAY;
-                continue;
-            }
-            if (char === " ") {
-                fixedPauseBudgetMs += SPACE_DELAY;
-                continue;
-            }
-            adaptiveChars += 1;
-        }
-
-        if (adaptiveChars <= 0) {
-            return DEFAULT_TYPING_DELAY;
-        }
-
-        const usableBudgetMs = Math.max(durationMs - fixedPauseBudgetMs, adaptiveChars * 18);
-        return clamp(Math.round(usableBudgetMs / adaptiveChars), 18, 75);
-    };
 
     const clearTypingTimer = () => {
         if (typingTimeoutRef.current) {
@@ -271,10 +216,10 @@ export default function OperatorComments({
         }
     };
 
-    const clearDelayedVoiceStartTimer = () => {
-        if (delayedVoiceStartTimeoutRef.current) {
-            clearTimeout(delayedVoiceStartTimeoutRef.current);
-            delayedVoiceStartTimeoutRef.current = null;
+    const clearDelayedTextStartTimer = () => {
+        if (delayedTextStartTimeoutRef.current) {
+            clearTimeout(delayedTextStartTimeoutRef.current);
+            delayedTextStartTimeoutRef.current = null;
         }
     };
 
@@ -290,19 +235,10 @@ export default function OperatorComments({
     };
 
     const clearAllTimers = () => {
-        clearDelayedVoiceStartTimer();
+        clearDelayedTextStartTimer();
         clearTypingTimer();
         clearTransitionTimers();
         clearBlinkCycleTimer();
-    };
-
-    const cleanupVoiceAudio = (state: VoiceAudioState) => {
-        state.audio.pause();
-        state.audio.removeEventListener("error", state.onError);
-        state.audio.removeEventListener("loadedmetadata", state.onLoadedMetadata);
-        state.audio.removeAttribute("src");
-        state.audio.load();
-        try { state.sourceNode.disconnect(); } catch (e) { }
     };
 
     const cleanupSingleAudio = (state: SingleAudioState) => {
@@ -372,106 +308,6 @@ export default function OperatorComments({
         }
     };
 
-    const stopActiveVoice = () => {
-        const activeIndex = activeVoiceIndexRef.current;
-        if (activeIndex === null) return;
-        const activeState = voiceAudioStateRef.current.get(activeIndex);
-        if (activeState) {
-            activeState.audio.pause();
-            activeState.audio.currentTime = 0;
-        }
-        activeVoiceIndexRef.current = null;
-    };
-
-    const startVoicePlayback = (index: number) => {
-        if (index !== currentIndexRef.current) return;
-        stopActiveVoice();
-        const audio = getOrCreateVoiceAudio(index);
-        audio.volume = isMuted ? 0 : VOICE_VOLUME;
-        audio.currentTime = 0;
-
-        if (primedVoiceIndexRef.current === index && !audio.paused) {
-            primedVoiceIndexRef.current = null;
-            activeVoiceIndexRef.current = index;
-            playedVoiceIndexesRef.current.add(index);
-            return;
-        }
-
-        const playPromise = audio.play();
-        if (playPromise) {
-            playPromise.then(() => {
-                if (index !== currentIndexRef.current) {
-                    audio.pause();
-                    audio.currentTime = 0;
-                    return;
-                }
-                playedVoiceIndexesRef.current.add(index);
-                activeVoiceIndexRef.current = index;
-            }).catch(() => { });
-        } else {
-            playedVoiceIndexesRef.current.add(index);
-            activeVoiceIndexRef.current = index;
-        }
-    };
-
-    const getOrCreateVoiceAudio = (index: number): HTMLAudioElement => {
-        const existing = voiceAudioStateRef.current.get(index);
-        if (existing) {
-            return existing.audio;
-        }
-
-        const ctx = ensureAudioContext(audioCtxRef);
-        if (!radioFilterRef.current) {
-            const filter = createRadioFilter(ctx);
-            filter.output.connect(ctx.destination);
-            radioFilterRef.current = filter;
-        }
-
-        const audio = new Audio();
-        audio.preload = "metadata";
-        audio.volume = isMuted ? 0 : VOICE_VOLUME;
-        audio.crossOrigin = "anonymous";
-
-        const sourceNode = ctx.createMediaElementSource(audio);
-        sourceNode.connect(radioFilterRef.current.input);
-
-        const sources = getVoiceSources(index);
-        let state: VoiceAudioState;
-
-        const onError = () => {
-            const nextSourceIndex = state.sourceIndex + 1;
-            if (nextSourceIndex >= state.sources.length) return;
-            state.sourceIndex = nextSourceIndex;
-            state.audio.src = state.sources[nextSourceIndex];
-            state.audio.load();
-        };
-
-        const onLoadedMetadata = () => {
-            if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
-            voiceDurationsMsRef.current.set(index, audio.duration * 1000);
-            if (currentIndexRef.current === index && !isCompleteRef.current) {
-                currentTypingDelayRef.current = getTypingDelayForIndex(index);
-            }
-        };
-
-        state = {
-            audio,
-            sourceNode,
-            sourceIndex: 0,
-            sources,
-            onError,
-            onLoadedMetadata
-        };
-
-        audio.addEventListener("error", onError);
-        audio.addEventListener("loadedmetadata", onLoadedMetadata);
-        audio.src = sources[0];
-        audio.load();
-
-        voiceAudioStateRef.current.set(index, state);
-        return audio;
-    };
-
     const typeNextChar = () => {
         if (!hoverRef.current || isCompleteRef.current) {
             isTypingRef.current = false;
@@ -481,10 +317,6 @@ export default function OperatorComments({
         isTypingRef.current = true;
         const index = currentIndexRef.current;
         const fullText = COMMENTS[index];
-
-        if (charIndexRef.current === 0) {
-            currentTypingDelayRef.current = getTypingDelayForIndex(index);
-        }
 
         if (charIndexRef.current >= fullText.length) {
             isTypingRef.current = false;
@@ -498,7 +330,7 @@ export default function OperatorComments({
         setDisplayText(fullText.slice(0, charIndexRef.current + 1));
         charIndexRef.current += 1;
 
-        let delay = currentTypingDelayRef.current;
+        let delay = DEFAULT_TYPING_DELAY;
         if (isPausePunctuation(char, nextChar)) delay = PUNCTUATION_DELAY;
         else if (char === " ") delay = SPACE_DELAY;
 
@@ -508,15 +340,12 @@ export default function OperatorComments({
         }, delay);
     };
 
-    const startSynchronizedComment = (withRadioLead: boolean) => {
+    const startComment = (withRadioLead: boolean) => {
         if (!hoverRef.current || isCompleteRef.current || isTypingRef.current) return;
         const index = currentIndexRef.current;
 
         const start = () => {
             if (!hoverRef.current || index !== currentIndexRef.current || isCompleteRef.current) return;
-            if (charIndexRef.current === 0 && !playedVoiceIndexesRef.current.has(index)) {
-                startVoicePlayback(index);
-            }
             typeNextChar();
         };
 
@@ -526,14 +355,14 @@ export default function OperatorComments({
         }
 
         playRadioSfx();
-        clearDelayedVoiceStartTimer();
-        delayedVoiceStartTimeoutRef.current = setTimeout(() => {
-            delayedVoiceStartTimeoutRef.current = null;
+        clearDelayedTextStartTimer();
+        delayedTextStartTimeoutRef.current = setTimeout(() => {
+            delayedTextStartTimeoutRef.current = null;
             start();
-        }, RADIO_SFX_DURATION_MS + RADIO_TO_VOICE_GAP_MS);
+        }, RADIO_SFX_DURATION_MS + RADIO_TO_TEXT_GAP_MS);
     };
 
-    startCommentRef.current = startSynchronizedComment;
+    startCommentRef.current = startComment;
 
     useEffect(() => {
         hoverRef.current = isParentHovered;
@@ -541,7 +370,6 @@ export default function OperatorComments({
 
     useEffect(() => {
         currentIndexRef.current = currentIndex;
-        currentTypingDelayRef.current = getTypingDelayForIndex(currentIndex);
     }, [currentIndex]);
 
     useEffect(() => {
@@ -549,11 +377,6 @@ export default function OperatorComments({
     }, [isComplete]);
 
     useEffect(() => {
-        const voiceVolume = isMuted ? 0 : VOICE_VOLUME;
-        voiceAudioStateRef.current.forEach(({ audio }) => {
-            audio.volume = voiceVolume;
-        });
-
         if (radioSfxStateRef.current) {
             radioSfxStateRef.current.audio.volume = isMuted ? 0 : RADIO_SFX_VOLUME;
         }
@@ -567,22 +390,6 @@ export default function OperatorComments({
             engagementStartedRef.current = true;
 
             playRadioSfx();
-            const index = currentIndexRef.current;
-            const voice = getOrCreateVoiceAudio(index);
-            voice.volume = 0;
-            voice.currentTime = 0;
-            const playPromise = voice.play();
-            if (playPromise) {
-                playPromise.then(() => {
-                    if (index === currentIndexRef.current) {
-                        primedVoiceIndexRef.current = index;
-                    } else {
-                        voice.pause();
-                        voice.currentTime = 0;
-                    }
-                }).catch(() => { });
-            }
-
             clearEngagementTimer();
             engagementTimeoutRef.current = setTimeout(() => {
                 engagementTimeoutRef.current = null;
@@ -668,15 +475,7 @@ export default function OperatorComments({
                 charIndexRef.current = 0;
                 setIsComplete(false);
                 hasFadedOutRef.current = false;
-                stopActiveVoice();
-                setCurrentIndex((prev) => {
-                    const nextIndex = (prev + 1) % COMMENTS.length;
-                    if (nextIndex === 0) {
-                        // New dialogue cycle starts here: allow all 25 voice clips to play again.
-                        playedVoiceIndexesRef.current.clear();
-                    }
-                    return nextIndex;
-                });
+                setCurrentIndex((prev) => (prev + 1) % COMMENTS.length);
                 setIsVisible(true);
             }, nextMessageDelay);
         }, fadeOutDelay);
@@ -686,10 +485,7 @@ export default function OperatorComments({
         return () => {
             clearAllTimers();
             clearEngagementTimer();
-            clearDelayedVoiceStartTimer();
-            stopActiveVoice();
-            voiceAudioStateRef.current.forEach((state) => cleanupVoiceAudio(state));
-            voiceAudioStateRef.current.clear();
+            clearDelayedTextStartTimer();
             if (radioSfxStateRef.current) {
                 cleanupSingleAudio(radioSfxStateRef.current);
                 radioSfxStateRef.current = null;
