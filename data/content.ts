@@ -37,6 +37,25 @@ export const heroContent = {
 
 export const projects: Project[] = [
     {
+        id: "puliptts",
+        title: "풀잎TTS",
+        enTitle: "PulipTTS",
+        lastUpdated: "2026-12-23",
+        concept: "브라우저 안에서 말하는 무료 오픈소스 한국어 TTS",
+        enConcept: "A free, open-source Korean TTS that speaks in your browser",
+        description: "6.6MB만 내려받으면 풀잎, 서리, 바람 세 목소리가 서버도 API 키도 없이 기기 안에서 바로 말한다. 모델을 통째로 내려받아 게임, 웹사이트, 앱에 마음대로 넣어 보자. 속도·음높이·억양 조절 가능, 상업적 이용도 무료.",
+        enDescription: "A 6.6MB download brings you three voices—Pulip, Seori and Baram—that speak right on your device, with no server or API key. Take the whole model and drop it into your game, website or app. Adjustable speed, pitch and intonation. Free for commercial use.",
+        techStack: ["ONNX Runtime Web", "WebAssembly", "JavaScript", "Python"],
+        link: "https://heavyrain39.github.io/PulipTTS/",
+        linkText: "들어 보기",
+        enLinkText: "Listen",
+        secondaryLink: "https://github.com/heavyrain39/PulipTTS",
+        secondaryLinkText: "GitHub",
+        enSecondaryLinkText: "GitHub",
+        thumbnail: "/portfolio/images/thumbnail_puliptts.png",
+        category: "web-app"
+    },
+    {
         id: "arcanacode2",
         title: "아르카나 코드 v2.0",
         enTitle: "Arcana Code v2.0",
